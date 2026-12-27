@@ -1,0 +1,98 @@
+name: Build Nuvio ARM64 (manual)
+
+# Manual only: no schedule, no push trigger, no published releases.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Official NuvioMedia/NuvioDesktop release tag'
+        required: true
+        default: 0.1.45-beta
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-arm64
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Get the build scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve the official release and verify its installer checksum
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/windows/resolve-upstream-release.ps1 -Tag $env:RELEASE_TAG -OutputDirectory release-input
+
+      - name: Get the official Nuvio source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: NuvioMedia/NuvioDesktop
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: source
+          persist-credentials: false
+
+      - name: Apply the reviewed ARM64 port
+        run: ./scripts/windows/apply-release-port.ps1 -SourceDirectory source
+
+      - name: Build and test the portable app
+        run: |
+          $options = @{
+            SourceDirectory   = "$env:GITHUB_WORKSPACE/source"
+            WorkDirectory     = "$env:GITHUB_WORKSPACE/build/windows-arm64"
+            OfficialInstaller = "$env:GITHUB_WORKSPACE/release-input/official-windows.msi"
+            RunTests          = $true
+          }
+          ./scripts/windows/build-arm64.ps1 @options
+
+      - name: Record source revisions
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          [ordered]@{
+            release        = $env:RELEASE_TAG
+            upstreamCommit = (git -C source rev-parse HEAD)
+            portCommit     = $env:GITHUB_SHA
+            engine         = (Get-Content build/windows-arm64/engine.json -Raw | ConvertFrom-Json)
+            architecture   = 'arm64'
+            signed         = $false
+          } | ConvertTo-Json | Set-Content build/windows-arm64/build-info.json -Encoding utf8NoBOM
+
+      - name: Keep the portable app for three days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nuvio-ARM64-portable
+          path: |
+            build/windows-arm64/Nuvio-Windows-arm64-*-portable.zip
+            build/windows-arm64/Nuvio-Windows-arm64-*-portable.zip.sha256
+            build/windows-arm64/build-info.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Remove temporary client configuration
+        if: always()
+        run: Remove-Item -LiteralPath source/local.properties -Force -ErrorAction SilentlyContinue
+
+      - name: Keep logs when the build fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs
+          path: |
+            build/windows-arm64/*.log
+            source/composeApp/build/test-results/desktopTest/*.xml
+          if-no-files-found: ignore
+          retention-days: 3
