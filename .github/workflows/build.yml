@@ -38,12 +38,20 @@ jobs:
         run: ./scripts/windows/resolve-upstream-release.ps1 -Tag $env:RELEASE_TAG -OutputDirectory release-input
 
       - name: Get the official Nuvio source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: NuvioMedia/NuvioDesktop
-          ref: refs/tags/${{ steps.release.outputs.tag }}
-          path: source
-          persist-credentials: false
+        # Plain anonymous fetch: actions/checkout fails while removing its credentials because
+        # upstream has a submodule entry (libass-android) without a URL in .gitmodules.
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git init --quiet source
+          if ($LASTEXITCODE) { throw 'git init failed.' }
+          git -C source remote add origin https://github.com/NuvioMedia/NuvioDesktop.git
+          if ($LASTEXITCODE) { throw 'git remote add failed.' }
+          git -C source fetch --depth 1 --no-tags origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE) { throw 'Unable to fetch the official release tag.' }
+          git -C source checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE) { throw 'Unable to check out the official release.' }
+          git -C source log -1 --format=%H
 
       - name: Apply the reviewed ARM64 port
         run: ./scripts/windows/apply-release-port.ps1 -SourceDirectory source
